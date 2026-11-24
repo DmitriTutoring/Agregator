@@ -163,7 +163,59 @@ const FEEDS = [
     name: 'BBC News — Health', sourceGroup: 'bbc-health',
     url: 'https://feeds.bbci.co.uk/news/health/rss.xml', weight: 2, region: 'zdrowie', category: 'zdrowie'
   },
-];
+  {
+    name: 'Kurier Poranny',
+    sourceGroup: 'kurier-poranny',
+    url: 'https://poranny.pl/rss',
+    weight: 4,
+    region: 'podlasie'
+  },
+  {
+    name: 'Gazeta Współczesna',
+    sourceGroup: 'wspolczesna',
+    url: 'https://wspolczesna.pl/rss',
+    weight: 4,
+    region: 'podlasie'
+  },
+  {
+    name: 'Sport.pl',
+    sourceGroup: 'sport-pl',
+    url: 'https://news.google.com/rss/search?q=site%3Asport.pl%20sport&hl=pl&gl=PL&ceid=PL%3Apl',
+    weight: 3,
+    region: 'sport',
+    category: 'sport'
+  },
+  {
+    name: 'Przegląd Sportowy',
+    sourceGroup: 'przeglad-sportowy',
+    url: 'https://news.google.com/rss/search?q=site%3Aprzegladsportowy.onet.pl&hl=pl&gl=PL&ceid=PL%3Apl',
+    weight: 3,
+    region: 'sport',
+    category: 'sport'
+  },
+  {
+    name: 'Meczyki.pl',
+    sourceGroup: 'meczyki',
+    url: 'https://news.google.com/rss/search?q=site%3Ameczyki.pl&hl=pl&gl=PL&ceid=PL%3Apl',
+    weight: 3,
+    region: 'sport',
+    category: 'sport'
+  },
+  {
+    name: 'Eurosport Polska',
+    sourceGroup: 'eurosport',
+    url: 'https://news.google.com/rss/search?q=site%3Aeurosport.pl&hl=pl&gl=PL&ceid=PL%3Apl',
+    weight: 3,
+    region: 'sport',
+    category: 'sport'
+  },
+  {
+    name: 'BiałystokOnline',
+    sourceGroup: 'bialystok-online',
+    url: 'https://news.google.com/rss/search?q=site%3Abialystokonline.pl&hl=pl&gl=PL&ceid=PL%3Apl',
+    weight: 3,
+    region: 'bialystok'
+  },];
 
 function decodeHtml(value = '') {
   return value
@@ -521,7 +573,7 @@ async function refreshNews() {
   return refreshPromise;
 }
 
-const weatherLocations = new Set(['Białystok','Warszawa','Kraków','Gdańsk','Wrocław','Poznań','Łódź','Lublin','Olsztyn','Suwałki','Łomża']);
+const simplifyLocation = (value) => String(value || '').toLocaleLowerCase('pl-PL').normalize('NFD').replace(/[\u0300-\u036f]/g, '');const weatherLocations = new Set(['Białystok','Warszawa','Kraków','Gdańsk','Wrocław','Poznań','Łódź','Lublin','Olsztyn','Suwałki','Łomża']);
 app.get('/api/weather', async (req, res) => {
   const requested = String(req.query.location || 'Białystok').trim();
   const location = requested.slice(0, 100);
@@ -576,7 +628,13 @@ app.get('/api/weather/search', async (req, res) => {
     const response = await fetch(url, { signal: AbortSignal.timeout(10000) });
     const payload = await response.json();
     if (!response.ok) return res.status(502).json({ error: 'weather_unavailable', message: 'Nie udało się wyszukać miejscowości.' });
-    const results = Array.isArray(payload) ? payload.filter((place) => place.country === 'Poland').slice(0, 8).map((place) => ({ name: place.name, region: place.region, country: place.country, query: place.name + ', ' + (place.region || 'Poland') })) : [];
+    const localResults = [...weatherLocations]
+      .filter((name) => simplifyLocation(name).includes(simplifyLocation(query)))
+      .map((name) => ({ name, region: 'Poland', country: 'Poland', query: name + ', Poland' }));
+    const remoteResults = Array.isArray(payload)
+      ? payload.filter((place) => String(place.country || '').toLocaleLowerCase() === 'poland').slice(0, 8).map((place) => ({ name: place.name, region: place.region, country: place.country, query: place.name + ', ' + (place.region || 'Poland') }))
+      : [];
+    const results = [...localResults, ...remoteResults].filter((place, index, list) => list.findIndex((candidate) => simplifyLocation(candidate.name) === simplifyLocation(place.name)) === index).slice(0, 8);
     return res.json({ results });
   } catch { return res.status(502).json({ error: 'weather_unavailable', message: 'Wyszukiwanie jest chwilowo niedostępne.' }); }
 });
@@ -614,19 +672,39 @@ app.get('/api/markets/metals', async (req, res) => {
   const cached = marketCache.get('metals');
   if (cached && Date.now() - cached.fetchedAt < marketCacheTtlMs) return res.json({ ...cached.data, cached: true });
   if (!metalChartsApiKey) return res.status(503).json({ error: 'metals_key_missing', message: 'Moduł metali wymaga klucza MetalCharts.' });
+
   try {
-    const url = new URL('https://api.metalcharts.org/v1/metals/');
-    url.searchParams.set('symbols', 'XAU,XAG,XPT,XCU');
-    const response = await fetch(url, { headers: { Authorization: 'Bearer ' + metalChartsApiKey }, signal: AbortSignal.timeout(10000) });
-    const payload = await response.json();
-    if (!response.ok || !payload.data?.items) return res.status(502).json({ error: 'metals_unavailable', message: 'Nie udało się pobrać cen metali.' });
+    const metalUrl = new URL('https://api.metalcharts.org/v1/metals/');
+    metalUrl.searchParams.set('symbols', 'XAU,XAG,XPT,XCU');
+    const [metalResponse, currencyResponse] = await Promise.all([
+      fetch(metalUrl, { headers: { Authorization: 'Bearer ' + metalChartsApiKey }, signal: AbortSignal.timeout(10000) }),
+      fetch('https://api.nbp.pl/api/exchangerates/rates/A/USD/last/1/?format=json', { signal: AbortSignal.timeout(10000) })
+    ]);
+    const payload = await metalResponse.json();
+    const currencyPayload = await currencyResponse.json();
+    if (!metalResponse.ok || !payload.data?.items || !currencyResponse.ok || !currencyPayload.rates?.[0]?.mid) {
+      return res.status(502).json({ error: 'metals_unavailable', message: 'Nie udało się pobrać cen metali.' });
+    }
+    const usdToPln = Number(currencyPayload.rates[0].mid);
     const wanted = new Set(['XAU', 'XAG', 'XPT', 'XCU']);
-    const data = { updatedAt: new Date().toISOString(), rates: payload.data.items.filter((item) => wanted.has(item.symbol)).map((item) => ({ symbol: item.symbol, name: item.name, value: item.price, unit: item.unit, change24h: item.change24h })) };
+    const data = {
+      updatedAt: new Date().toISOString(),
+      currency: 'PLN',
+      usdToPln,
+      rates: payload.data.items.filter((item) => wanted.has(item.symbol)).map((item) => ({
+        symbol: item.symbol,
+        name: item.name,
+        value: Number(item.price) * usdToPln,
+        unit: String(item.unit || '').replace(/\bUSD\b/gi, 'PLN'),
+        change24h: item.change24h
+      }))
+    };
     marketCache.set('metals', { fetchedAt: Date.now(), data });
     return res.json({ ...data, cached: false });
-  } catch { return res.status(502).json({ error: 'metals_unavailable', message: 'Ceny metali są chwilowo niedostępne.' }); }
-});
-app.get('/api/manual-info', (req, res) => {
+  } catch {
+    return res.status(502).json({ error: 'metals_unavailable', message: 'Ceny metali są chwilowo niedostępne.' });
+  }
+});app.get('/api/manual-info', (req, res) => {
   try {
     const data = JSON.parse(readFileSync(new URL('./data/manual-info.json', import.meta.url), 'utf8'));
     return res.json(data);

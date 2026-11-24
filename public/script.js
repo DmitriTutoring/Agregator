@@ -183,6 +183,7 @@ function goTo(index) {
   if (!visibleArticles.length) return;
   current = (index + visibleArticles.length) % visibleArticles.length;
   render();
+  renderLatest();
   restart();
 }
 
@@ -301,9 +302,22 @@ function renderCrypto(data) {
 }
 function renderMetals(data) {
   metalsList.innerHTML = '';
-  data.rates.forEach((rate) => { const row = document.createElement('div'); row.className = 'market-row'; const change = Number(rate.change24h); const trend = document.createElement('small'); trend.className = 'market-change ' + (change >= 0 ? 'up' : 'down'); trend.textContent = (change >= 0 ? '+' : '') + change.toFixed(2).replace('.', ',') + '%'; row.innerHTML = '<span><strong>'+rate.symbol+'</strong><small>'+rate.name+' ('+rate.unit+')</small></span><b>'+Number(rate.value).toLocaleString('pl-PL',{maximumFractionDigits:2})+' USD</b>'; row.querySelector('span').appendChild(trend); metalsList.appendChild(row); });
-}
-function formatManualDate(value) {
+  data.rates.forEach((rate) => {
+    const row = document.createElement('div');
+    row.className = 'market-row';
+    const change = Number(rate.change24h);
+    const trend = document.createElement('small');
+    trend.className = 'market-change ' + (change >= 0 ? 'up' : 'down');
+    trend.textContent = (change >= 0 ? '+' : '') + change.toFixed(2).replace('.', ',') + '%';
+    row.innerHTML = '<span><strong>' + rate.symbol + '</strong><small>' + rate.name + ' (' + rate.unit + ')</small></span><b>' + Number(rate.value).toLocaleString('pl-PL', { maximumFractionDigits: 2 }) + ' ' + (data.currency || 'PLN') + '</b>';
+    row.querySelector('span').appendChild(trend);
+    metalsList.appendChild(row);
+  });
+  const note = document.createElement('small');
+  note.className = 'market-note';
+  note.textContent = data.usdToPln ? 'Przeliczenie z USD według kursu NBP: ' + Number(data.usdToPln).toLocaleString('pl-PL', { maximumFractionDigits: 4 }) + ' PLN/USD' : '';
+  if (note.textContent) metalsList.appendChild(note);
+}function formatManualDate(value) {
   if (!value) return '';
   const date = new Date(value + 'T00:00:00');
   return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat('pl-PL', { day: 'numeric', month: 'short', year: 'numeric' }).format(date);
@@ -430,6 +444,7 @@ async function load() {
     : allArticles.filter((article) => article.region === activeFilter || article.category === activeFilter);
   current = 0;
   render();
+  renderLatest();
   restart();
 }
 

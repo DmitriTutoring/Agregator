@@ -73,6 +73,13 @@ Aktualna lista źródeł obejmuje:
 - Gazeta.pl Wiadomości
 - Onet Wiadomości
 - Newsweek Polska
+- Kurier Poranny
+- Gazeta Współczesna
+- Sport.pl
+- Przegląd Sportowy
+- Meczyki.pl
+- Eurosport Polska
+- BiałystokOnline
 
 Filtr źródeł łączy kanały należące do tego samego wydawcy.
 
@@ -166,7 +173,7 @@ Wyświetlane metale:
 - Platyna — XPT
 - Miedź — XCU
 
-Ceny metali szlachetnych są standardowo podawane w USD za uncję trojańską. Jedna uncja trojańska ma 31,1035 grama. W module wyświetlana jest atrybucja MetalCharts.
+Ceny są przeliczane na PLN według aktualnego kursu USD/PLN z NBP. Jedna uncja trojańska ma 31,1035 grama. W module pozostaje widoczny link do dokumentacji MetalCharts, zgodnie z wymaganiami bezpłatnego planu.
 
 ## Ręcznie aktualizowane dane LOTTO i paliw
 

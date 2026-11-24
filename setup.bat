@@ -89,7 +89,6 @@ if not exist .env (
 
 echo.
 echo Starting News Aggregator...
-start "News Aggregator Server" cmd /k "cd /d ""%~dp0"" && npm start"
 timeout /t 3 /nobreak >nul
 start "" http://localhost:3000
-exit /b 0
+call npm start

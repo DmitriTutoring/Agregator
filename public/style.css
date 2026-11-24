@@ -372,3 +372,9 @@ button, a { font: inherit; }
 @media(max-width:1000px){.latest-layout{grid-template-columns:minmax(0,1fr) 340px}}
 @media(max-width:760px){.latest-layout{grid-template-columns:1fr}}
 .ad-frame{display:block;width:100%;height:100%;min-height:90px;border:0;background:transparent}.footer-disclaimer{max-width:1180px;margin:0 auto;padding:0 28px 30px;color:#8793a3;font-size:11px;line-height:1.5}.footer-disclaimer p{margin:0}html[data-theme="light"] .footer-disclaimer{color:#667384}@media(max-width:760px){.ad-frame{min-height:76px}.footer-disclaimer{padding:0 18px 26px}}
+/* Advertisements: centered content without a visible placeholder frame. */
+.ad-slot{border:0;border-radius:0;background:transparent;display:flex;align-items:center;justify-content:center}.ad-slot-top{width:100%;max-width:1280px;margin:18px auto 0;padding:0 22px}.ad-slot-bottom{width:100%;max-width:1280px;min-height:90px;margin:42px auto 0;padding:0 22px}.ad-frame{display:block;flex:1 1 auto;width:100%;min-height:90px;height:90px;border:0;background:transparent}.hero-controls button{display:grid;place-items:center;padding:0;font-size:20px;font-weight:700;line-height:1;text-align:center}.hero-controls button:hover{border-color:rgba(240,181,46,.8);color:#f0b52e}@media(max-width:760px){.ad-slot-top{margin-top:14px;padding:0 14px}.ad-slot-bottom{width:100%;min-height:76px;margin:32px auto 0;padding:0 14px}.ad-frame{min-height:76px;height:76px}}
+/* Keep the hero closer to a compact news-portal lead module. */
+.hero{height:min(560px,56vw);min-height:440px;border-radius:16px}
+@media(max-width:900px){.hero{height:64vw;min-height:420px}}
+@media(max-width:620px){.hero{height:auto;min-height:420px;border-radius:14px}}
