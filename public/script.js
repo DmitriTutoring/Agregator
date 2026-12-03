@@ -44,6 +44,7 @@ const weatherSearch = document.querySelector('#weather-search');
 const weatherSearchInput = document.querySelector('#weather-search-input');
 const weatherSearchResults = document.querySelector('#weather-search-results');
 let weatherQuery = '';
+let weatherDisplayName = '';
 weatherLocation.innerHTML = ['B\u0069a\u0142ystok','Warszawa','Krak\u00f3w','Gda\u0144sk','Wroc\u0142aw','Pozna\u0144','\u0141\u00f3d\u017a','Lublin','Olsztyn','Suwa\u0142ki','\u0141om\u017ca'].map((name) => '<option value="'+name+'">'+name+'</option>').join('');
 const selectedSources = new Set();
 let sourceOptionsReady = false;
@@ -170,13 +171,8 @@ function render() {
 
 function applyFilter(filter) {
   activeFilter = filter;
-  visibleArticles = filter === 'all'
-    ? [...allArticles]
-    : allArticles.filter((article) => article.region === filter || article.category === filter);
-  current = 0;
-  render();
-  renderLatest();
-  restart();
+  latestVisibleCount = 10;
+  load();
 }
 
 function goTo(index) {
@@ -219,12 +215,12 @@ function weatherIcon(src, className) {
   if (!src) return null;
   const image = document.createElement('img'); image.className = className; image.alt = ''; image.src = src; image.loading = 'lazy'; return image;
 }
-function renderWeather(data) {
+function renderWeather(data, displayName = '') {
   weatherContent.innerHTML = '';
   const current = document.createElement('div'); current.className = 'weather-current';
   const icon = weatherIcon(data.current.icon, 'weather-current-icon'); if (icon) current.appendChild(icon);
   const summary = document.createElement('div'); summary.className = 'weather-current-summary';
-  const place = document.createElement('strong'); place.textContent = data.location.name;
+  const place = document.createElement('strong'); place.textContent = displayName || data.location.name;
   const condition = document.createElement('span'); condition.textContent = data.current.condition;
   summary.append(place, condition);
   const temp = document.createElement('span'); temp.className = 'weather-temperature'; temp.textContent = Math.round(data.current.tempC) + '°';
@@ -256,7 +252,7 @@ async function loadWeather() {
     const response = await fetch('/api/weather?location='+encodeURIComponent(location));
     const data = await response.json();
     if (!response.ok) throw new Error(data.message || 'Nie udało się pobrać prognozy.');
-    renderWeather(data);
+    renderWeather(data, weatherDisplayName);
   } catch (error) {
     weatherContent.innerHTML = '';
     const message=document.createElement('p'); message.className='weather-message'; message.textContent=error.message; weatherContent.appendChild(message);
@@ -265,10 +261,11 @@ async function loadWeather() {
 }
 const savedWeatherLocation = localStorage.getItem('weather-location');
 weatherLocation.value = [...weatherLocation.options].some((option) => option.value === savedWeatherLocation) ? savedWeatherLocation : weatherLocation.options[0].value;
-weatherLocation.addEventListener('change', () => { weatherQuery = ''; localStorage.setItem('weather-location', weatherLocation.value); loadWeather(); });
+weatherLocation.addEventListener('change', () => { weatherQuery = ''; weatherDisplayName = ''; localStorage.setItem('weather-location', weatherLocation.value); loadWeather(); });
 weatherSearch.addEventListener('submit', async (event) => {
   event.preventDefault();
   const query = weatherSearchInput.value.trim();
+  weatherDisplayName = '';
   weatherSearchResults.textContent = 'Wyszukiwanie...';
   try {
     const response = await fetch('/api/weather/search?q=' + encodeURIComponent(query));
@@ -279,7 +276,7 @@ weatherSearch.addEventListener('submit', async (event) => {
     data.results.forEach((place) => {
       const button = document.createElement('button'); button.type = 'button'; button.className = 'weather-search-result';
       button.textContent = [place.name, place.region].filter(Boolean).join(', ');
-      button.addEventListener('click', () => { weatherQuery = place.query; weatherSearchResults.innerHTML = ''; loadWeather(); });
+      button.addEventListener('click', () => { weatherQuery = place.query; weatherDisplayName = place.displayName || place.name; weatherSearchResults.innerHTML = ''; loadWeather(); });
       weatherSearchResults.appendChild(button);
     });
   } catch (error) { weatherSearchResults.textContent = error.message; }
@@ -291,6 +288,7 @@ const metalsList = document.querySelector('#metals-list');
 const lottoTabs = document.querySelector('#lotto-tabs');
 const lottoList = document.querySelector('#lotto-list');
 const fuelList = document.querySelector('#fuel-list');
+const fuelCredit = document.querySelector('#fuel-credit');
 const formatPln = (value) => new Intl.NumberFormat('pl-PL', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value) + ' zł';
 function renderCurrencies(data) {
   currencyList.innerHTML = '';
@@ -393,7 +391,7 @@ function renderManualInfo(data) {
 
   fuelList.innerHTML = '';
   const fuel = data.fuel || {};
-  const labels = [['pb95', 'Pb95'], ['diesel', 'ON'], ['lpg', 'LPG']];
+  const labels = [['pb95', 'Pb95'], ['pb98', 'Pb98'], ['diesel', 'ON'], ['lpg', 'LPG']];
   const available = labels.filter(([key]) => Number.isFinite(Number(fuel.prices?.[key])));
   if (available.length) {
     available.forEach(([key, label]) => {
@@ -404,10 +402,14 @@ function renderManualInfo(data) {
     });
     const date = document.createElement('small');
     date.className = 'market-note';
-    date.textContent = 'Stan na: ' + (fuel.asOf || 'brak daty');
+    date.textContent = 'Stan na: ' + (fuel.asOf ? formatManualDate(fuel.asOf) : 'brak daty');
     fuelList.appendChild(date);
   } else {
     fuelList.textContent = 'Brak wpisanych cen.';
+  }
+  if (fuelCredit) {
+    fuelCredit.href = fuel.sourceUrl || 'https://benzynamapa.pl';
+    fuelCredit.textContent = 'Źródło: ' + (fuel.source || 'BenzynaMAPA.pl + OpenStreetMap');
   }
 }async function loadMarkets() {
   try { const response = await fetch('/api/markets/currencies'); const data = await response.json(); if (!response.ok) throw new Error(data.message); renderCurrencies(data); } catch (error) { currencyList.textContent = error.message || 'Kursy walut są chwilowo niedostępne.'; }
@@ -426,7 +428,7 @@ function setDate() {
 
 async function load() {
   try {
-    const response = await fetch('/api/news?limit=5');
+    const response = await fetch('/api/news?limit=5&category=' + encodeURIComponent(activeFilter));
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const data = await response.json();
     latestArticles = data.latest || [];

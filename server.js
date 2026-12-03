@@ -15,8 +15,10 @@ const refreshIntervalMs = 60 * 60 * 1000;
 const weatherApiKey = process.env.WEATHERAPI_KEY || '';
 const coinMarketCapApiKey = process.env.COINMARKETCAP_API_KEY || '';
 const metalChartsApiKey = process.env.METALCHARTS_API_KEY || '';
+const lottoApiKey = process.env.LOTTO_API_KEY || '';
 const marketCache = new Map();
 const marketCacheTtlMs = 15 * 60 * 1000;
+const externalDataCache = { fuel: null, fuelFetchedAt: 0, lotto: null, lottoFetchedAt: 0 };
 const weatherCache = new Map();
 const weatherCacheTtlMs = 30 * 60 * 1000;
 
@@ -180,7 +182,7 @@ const FEEDS = [
   {
     name: 'Sport.pl',
     sourceGroup: 'sport-pl',
-    url: 'https://news.google.com/rss/search?q=site%3Asport.pl%20sport&hl=pl&gl=PL&ceid=PL%3Apl',
+    url: 'https://www.sport.pl/pub/rss/sport.xml',
     weight: 3,
     region: 'sport',
     category: 'sport'
@@ -188,7 +190,7 @@ const FEEDS = [
   {
     name: 'Przegląd Sportowy',
     sourceGroup: 'przeglad-sportowy',
-    url: 'https://news.google.com/rss/search?q=site%3Aprzegladsportowy.onet.pl&hl=pl&gl=PL&ceid=PL%3Apl',
+    url: 'https://przegladsportowy.onet.pl/.feed',
     weight: 3,
     region: 'sport',
     category: 'sport'
@@ -196,7 +198,23 @@ const FEEDS = [
   {
     name: 'Meczyki.pl',
     sourceGroup: 'meczyki',
-    url: 'https://news.google.com/rss/search?q=site%3Ameczyki.pl&hl=pl&gl=PL&ceid=PL%3Apl',
+    url: 'https://www.meczyki.pl/newsy/rss.xml',
+    weight: 3,
+    region: 'sport',
+    category: 'sport'
+  },
+  {
+    name: 'SportoweFakty',
+    sourceGroup: 'sportowefakty',
+    url: 'https://sportowefakty.wp.pl/rss.xml',
+    weight: 3,
+    region: 'sport',
+    category: 'sport'
+  },
+  {
+    name: 'Interia Sport',
+    sourceGroup: 'interia-sport',
+    url: 'https://sport.interia.pl/feed',
     weight: 3,
     region: 'sport',
     category: 'sport'
@@ -257,10 +275,15 @@ function extractImage(item) {
 
   if (candidates[0]) return candidates[0];
 
-  // Google News often places a thumbnail inside the RSS description.
-  const html = item.contentSnippet || item.content || item.description || '';
-  const imageMatch = html.match(/<img[^>]+src=["']([^"']+)["']/i);
-  return imageMatch?.[1] || null;
+  // Google News often places a thumbnail inside the raw RSS description.
+  // Prefer HTML fields because contentSnippet is usually already plain text.
+  const html = [item.content, item.description, item['content:encoded'], item.contentSnippet]
+    .filter(Boolean)
+    .join(' ');
+  const imageTag = html.match(/<img\b[^>]*>/i)?.[0];
+  const imageUrl = imageTag?.match(/(?:src|data-src|data-lazy-src|data-original)=["']([^"']+)["']/i)?.[1]
+    || imageTag?.match(/srcset=["']([^"']+)["']/i)?.[1]?.split(',')[0]?.trim()?.split(/\s+/)[0];
+  return imageUrl || null;
 }
 
 function sourceName(item, fallback) {
@@ -271,6 +294,7 @@ function sourceName(item, fallback) {
 
 async function fetchPageImage(url) {
   if (!url) return null;
+  if (/^https?:\/\/news\.google\.com\//i.test(url)) return null;
   try {
     let response = await fetch(url, {
       headers: {
@@ -298,7 +322,6 @@ async function fetchPageImage(url) {
           headers: {
             'user-agent': 'Mozilla/5.0',
             'content-type': 'application/x-www-form-urlencoded',
-            ...(consentCookie ? { cookie: consentCookie } : {})
           },
           body: new URLSearchParams(fields),
           redirect: 'follow',
@@ -481,7 +504,23 @@ function tokenSimilarity(left, right) {
   return union ? Math.max(intersection / union, smaller ? intersection / smaller : 0) : 0;
 }
 
-function topStories(items, limit = 5) {
+function normalizedSportsText(value = '') {
+  return String(value).toLocaleLowerCase('pl-PL')
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/ł/g, 'l');
+}
+
+const JAGIELLONIA_NEWS = /\bjagiellon\w*\b|\bjaga\b/;
+const POLISH_SPORTS_NEWS = /\b(?:polsk\w*|polak\w*|poland|ekstraklas\w*|puchar polski|[12]\.\s*liga|legi\w*|lech\w*|rakow\w*|widzew\w*|wisl\w*|gornik\w*|pogon\w*|cracovia|slask\w*|motor lublin|ark\w*|koron\w*|radomiak\w*|piast\w*|zagleb\w*|reprezentacj\w* polsk\w*)\b/;
+
+function sportsPriority(article) {
+  if (article.category !== 'sport' && article.region !== 'sport') return 0;
+  const text = normalizedSportsText(`${article.title || ''} ${article.description || ''}`);
+  if (JAGIELLONIA_NEWS.test(text)) return 2;
+  return POLISH_SPORTS_NEWS.test(text) ? 1 : 0;
+}
+
+function topStories(items, limit = 5, category = 'all') {
   const clusters = [];
   const ordered = [...items].sort((a, b) => new Date(b.publishedAt) - new Date(a.publishedAt));
 
@@ -504,15 +543,22 @@ function topStories(items, limit = 5) {
     })[0];
     const latest = cluster.items.reduce((latestItem, item) =>
       new Date(item.publishedAt) > new Date(latestItem.publishedAt) ? item : latestItem, cluster.items[0]);
+    const priority = Math.max(...cluster.items.map(sportsPriority));
 
     return {
       ...representative,
       source: sources.join(' · '),
       sourceCount: sources.length,
       publishedAt: latest.publishedAt,
+      sportsPriority: priority,
       popularityScore: sources.length * 1000000000 + new Date(latest.publishedAt).getTime()
     };
-  }).sort((a, b) => b.popularityScore - a.popularityScore);
+  }).sort((a, b) => {
+    const priorityDiff = category === 'sport'
+      ? b.sportsPriority - a.sportsPriority
+      : Number(b.sportsPriority === 2) - Number(a.sportsPriority === 2);
+    return priorityDiff || (b.popularityScore - a.popularityScore);
+  });
 
   return selectBalanced(stories, limit, 2);
 }
@@ -573,7 +619,8 @@ async function refreshNews() {
   return refreshPromise;
 }
 
-const simplifyLocation = (value) => String(value || '').toLocaleLowerCase('pl-PL').normalize('NFD').replace(/[\u0300-\u036f]/g, '');const weatherLocations = new Set(['Białystok','Warszawa','Kraków','Gdańsk','Wrocław','Poznań','Łódź','Lublin','Olsztyn','Suwałki','Łomża']);
+const simplifyLocation = (value) => String(value || '').toLocaleLowerCase('pl-PL').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ł/g, 'l');
+const weatherLocations = new Set(['Białystok','Warszawa','Kraków','Gdańsk','Wrocław','Poznań','Łódź','Lublin','Olsztyn','Suwałki','Łomża']);
 app.get('/api/weather', async (req, res) => {
   const requested = String(req.query.location || 'Białystok').trim();
   const location = requested.slice(0, 100);
@@ -623,17 +670,35 @@ app.get('/api/weather/search', async (req, res) => {
   if (query.length < 2) return res.status(400).json({ error: 'query_too_short', message: 'Wpisz co najmniej 2 znaki.' });
   if (!weatherApiKey) return res.status(503).json({ error: 'weather_key_missing', message: 'Klucz WeatherAPI nie jest skonfigurowany.' });
   try {
-    const url = new URL('https://api.weatherapi.com/v1/search.json');
-    url.searchParams.set('key', weatherApiKey); url.searchParams.set('q', query);
-    const response = await fetch(url, { signal: AbortSignal.timeout(10000) });
-    const payload = await response.json();
-    if (!response.ok) return res.status(502).json({ error: 'weather_unavailable', message: 'Nie udało się wyszukać miejscowości.' });
+    const searchVariants = [...new Set([query, simplifyLocation(query)])];
+    let matchingPlaces = [];
+    for (const searchTerm of searchVariants) {
+      const url = new URL('https://api.weatherapi.com/v1/search.json');
+      url.searchParams.set('key', weatherApiKey);
+      url.searchParams.set('q', searchTerm);
+      const response = await fetch(url, { signal: AbortSignal.timeout(10000) });
+      const payload = await response.json();
+      if (!response.ok) return res.status(502).json({ error: 'weather_unavailable', message: 'Nie udało się wyszukać miejscowości.' });
+      matchingPlaces = Array.isArray(payload)
+        ? payload.filter((place) => String(place.country || '').toLocaleLowerCase() === 'poland')
+        : [];
+      if (matchingPlaces.length) break;
+    }
+
     const localResults = [...weatherLocations]
       .filter((name) => simplifyLocation(name).includes(simplifyLocation(query)))
-      .map((name) => ({ name, region: 'Poland', country: 'Poland', query: name + ', Poland' }));
-    const remoteResults = Array.isArray(payload)
-      ? payload.filter((place) => String(place.country || '').toLocaleLowerCase() === 'poland').slice(0, 8).map((place) => ({ name: place.name, region: place.region, country: place.country, query: place.name + ', ' + (place.region || 'Poland') }))
-      : [];
+      .map((name) => ({ name, displayName: name, region: 'Poland', country: 'Poland', query: name + ', Poland' }));
+    const typedName = query.split(',')[0].trim();
+    const remoteResults = matchingPlaces.slice(0, 8).map((place) => {
+      const displayName = simplifyLocation(typedName) === simplifyLocation(place.name) ? typedName : place.name;
+      return {
+        name: displayName,
+        displayName,
+        region: place.region,
+        country: place.country,
+        query: place.name + ', ' + (place.region || 'Poland')
+      };
+    });
     const results = [...localResults, ...remoteResults].filter((place, index, list) => list.findIndex((candidate) => simplifyLocation(candidate.name) === simplifyLocation(place.name)) === index).slice(0, 8);
     return res.json({ results });
   } catch { return res.status(502).json({ error: 'weather_unavailable', message: 'Wyszukiwanie jest chwilowo niedostępne.' }); }
@@ -704,12 +769,119 @@ app.get('/api/markets/metals', async (req, res) => {
   } catch {
     return res.status(502).json({ error: 'metals_unavailable', message: 'Ceny metali są chwilowo niedostępne.' });
   }
-});app.get('/api/manual-info', (req, res) => {
+});
+
+const LOTTO_GAMES = [
+  { key: 'lotto', name: 'Lotto', gameType: 'Lotto' },
+  { key: 'lotto-plus', name: 'Lotto Plus', gameType: 'LottoPlus' },
+  { key: 'mini-lotto', name: 'Mini Lotto', gameType: 'MiniLotto' },
+  { key: 'eurojackpot', name: 'Eurojackpot', gameType: 'EuroJackpot' },
+  { key: 'multi-multi', name: 'Multi Multi', gameType: 'MultiMulti' }
+];
+const lottoApiBase = 'https://developers.lotto.pl/api/open/v1/lotteries/draw-results/last-results-per-game';
+const lottoApiCacheTtlMs = 15 * 60 * 1000;
+const fuelApiCacheTtlMs = 60 * 60 * 1000;
+
+async function fetchFuelAverages() {
+  if (externalDataCache.fuel && Date.now() - externalDataCache.fuelFetchedAt < fuelApiCacheTtlMs) {
+    return externalDataCache.fuel;
+  }
+
+  const response = await fetch('https://benzynamapa.pl/data/stats_latest.json', {
+    signal: AbortSignal.timeout(10000)
+  });
+  if (!response.ok) throw new Error('BenzynaMAPA returned HTTP ' + response.status);
+  const payload = await response.json();
+  const averages = payload.averages || {};
+  if (![averages.pb95, averages.on, averages.lpg].every((value) => Number.isFinite(Number(value)))) {
+    throw new Error('BenzynaMAPA returned incomplete fuel averages');
+  }
+
+  const data = {
+    asOf: String(payload.last_updated || '').slice(0, 10),
+    prices: {
+      pb95: Number(averages.pb95),
+      ...(Number.isFinite(Number(averages.pb98)) ? { pb98: Number(averages.pb98) } : {}),
+      diesel: Number(averages.on),
+      lpg: Number(averages.lpg)
+    },
+    unit: 'PLN/l',
+    source: 'BenzynaMAPA.pl + OpenStreetMap',
+    sourceUrl: 'https://benzynamapa.pl'
+  };
+  externalDataCache.fuel = data;
+  externalDataCache.fuelFetchedAt = Date.now();
+  return data;
+}
+
+function normalizeLottoResult(config, payload) {
+  const records = Array.isArray(payload) ? payload : (Array.isArray(payload?.items) ? payload.items : []);
+  const record = records
+    .filter((item) => Array.isArray(item.results) && item.results.length)
+    .sort((a, b) => new Date(b.drawDate) - new Date(a.drawDate))[0];
+  const result = record?.results?.find((item) => Array.isArray(item.resultsJson) && item.resultsJson.length);
+  if (!record || !result) return null;
+
+  const specialNumbers = Array.isArray(result.specialResults) ? result.specialResults : [];
+  return {
+    key: config.key,
+    name: config.name,
+    drawDate: String(record.drawDate || result.drawDate || '').slice(0, 10),
+    drawNumber: record.drawSystemId ?? result.drawSystemId ?? '',
+    numbers: result.resultsJson,
+    ...(config.key === 'eurojackpot' && specialNumbers.length ? { extraNumbers: specialNumbers } : {}),
+    ...(config.key === 'multi-multi' && specialNumbers.length ? { plusNumber: specialNumbers[0] } : {}),
+    sourceUrl: 'https://www.lotto.pl/wyniki'
+  };
+}
+
+async function fetchLottoGames(manualLotto = {}) {
+  const fallbackGames = Array.isArray(manualLotto.games) ? manualLotto.games : [];
+  if (!lottoApiKey) return fallbackGames;
+  if (externalDataCache.lotto && Date.now() - externalDataCache.lottoFetchedAt < lottoApiCacheTtlMs) {
+    return externalDataCache.lotto;
+  }
+
+  const fallbackByKey = new Map(fallbackGames.map((game) => [game.key, game]));
+  const games = await Promise.all(LOTTO_GAMES.map(async (config) => {
+    try {
+      const url = new URL(lottoApiBase);
+      url.searchParams.set('gameType', config.gameType);
+      const response = await fetch(url, {
+        headers: { accept: 'application/json', secret: lottoApiKey },
+        signal: AbortSignal.timeout(10000)
+      });
+      if (!response.ok) throw new Error('LOTTO OpenAPI returned HTTP ' + response.status);
+      const game = normalizeLottoResult(config, await response.json());
+      return game || fallbackByKey.get(config.key) || { ...config, numbers: [] };
+    } catch (error) {
+      console.warn('LOTTO OpenAPI unavailable for ' + config.gameType + ': ' + error.message);
+      return fallbackByKey.get(config.key) || { ...config, numbers: [] };
+    }
+  }));
+
+  externalDataCache.lotto = games;
+  externalDataCache.lottoFetchedAt = Date.now();
+  return games;
+}
+
+app.get('/api/manual-info', async (req, res) => {
   try {
     const data = JSON.parse(readFileSync(new URL('./data/manual-info.json', import.meta.url), 'utf8'));
-    return res.json(data);
+    const [fuelResult, lottoGames] = await Promise.all([
+      fetchFuelAverages().catch((error) => {
+        console.warn('BenzynaMAPA unavailable: ' + error.message);
+        return data.fuel || {};
+      }),
+      fetchLottoGames(data.lotto || {})
+    ]);
+    return res.json({
+      ...data,
+      fuel: fuelResult,
+      lotto: { ...data.lotto, games: lottoGames }
+    });
   } catch {
-    return res.status(503).json({ error: 'manual_info_unavailable', message: 'Dane LOTTO i paliw sa chwilowo niedostepne.' });
+    return res.status(503).json({ error: 'manual_info_unavailable', message: 'Dane LOTTO i paliw są chwilowo niedostępne.' });
   }
 });
 app.use(express.static('public'));
@@ -717,11 +889,25 @@ app.use(express.static('public'));
 app.get('/api/news', (req, res) => {
   const requestedLimit = Number.parseInt(req.query.limit || '8', 10);
   const limit = Number.isFinite(requestedLimit) ? Math.min(Math.max(requestedLimit, 1), 20) : 8;
+  const requestedCategory = String(req.query.category || 'all');
+  const category = ['all', 'bialystok', 'podlasie', 'polska', 'swiat', 'sport', 'technologia', 'nauka', 'kultura', 'zdrowie'].includes(requestedCategory)
+    ? requestedCategory
+    : 'all';
+  const categoryArticles = category === 'all'
+    ? newsCache.articles
+    : newsCache.articles.filter((article) => article.region === category || article.category === category);
+  const latest = categoryArticles.slice().sort((a, b) => {
+    if (category === 'sport') {
+      const priorityDiff = sportsPriority(b) - sportsPriority(a);
+      if (priorityDiff) return priorityDiff;
+    }
+    return new Date(b.publishedAt) - new Date(a.publishedAt);
+  });
 
   res.json({
-    articles: topStories(newsCache.articles, limit),
+    articles: topStories(categoryArticles, limit, category),
     sources: [...new Map(newsCache.articles.map((article) => [article.sourceFilterId || article.sourceId, { id: article.sourceFilterId || article.sourceId, name: article.sourceFilterName || article.source }])).values()].sort((a, b) => a.name.localeCompare(b.name, 'pl')),
-    latest: newsCache.articles.slice().sort((a, b) => new Date(b.publishedAt) - new Date(a.publishedAt)).slice(0, 100),
+    latest: latest.slice(0, 100),
     fetchedAt: newsCache.fetchedAt,
     failedSources: newsCache.failedSources
   });

@@ -2,16 +2,19 @@
 
 Polski agregator wiadomości skupiony na Białymstoku, Podlasiu, Polsce oraz wiadomościach międzynarodowych.
 
-Projekt łączy wiadomości z kanałów RSS z pogodą, modułami danych rynkowych, ręcznie aktualizowanymi wynikami LOTTO oraz ręcznie aktualizowanymi średnimi cenami paliw w Polsce.
+Projekt łączy wiadomości z kanałów RSS z pogodą, modułami danych rynkowych, wynikami LOTTO oraz średnimi cenami paliw w Polsce.
 
 ## Uruchamianie projektu
 
 Wymagania:
 
-- Node.js z npm
-- Klucz API WeatherAPI.com
-- Klucz API CoinMarketCap
-- Klucz API MetalCharts
+- Serwer lub komputer z Node.js 18 lub nowszym oraz npm
+- Dostęp do internetu, aby pobierać kanały RSS i dane z usług zewnętrznych
+- Wolny port 3000 (można ustawić inny przez zmienną środowiskową PORT)
+- Klucz WeatherAPI.com, CoinMarketCap i MetalCharts dla odpowiadających im modułów
+- Klucz LOTTO OpenAPI, aby automatycznie pobierać wyniki LOTTO (bez niego używane są dane zapasowe)
+
+Aplikacja może uruchomić się bez kluczy API. Pogoda, kryptowaluty i metale będą wtedy niedostępne, a LOTTO pokaże dane zapasowe. Ceny paliw nie wymagają klucza API.
 
 Aplikacja działa standardowo pod adresem:
 
@@ -46,6 +49,7 @@ Plik powinien zawierać:
 WEATHERAPI_KEY=your_weatherapi_key
 COINMARKETCAP_API_KEY=your_coinmarketcap_key
 METALCHARTS_API_KEY=your_metalcharts_key
+LOTTO_API_KEY=your_lotto_api_key
 
 
 Plik .env musi pozostać prywatny. Nie należy go commitować ani wklejać do rozmów.
@@ -78,6 +82,8 @@ Aktualna lista źródeł obejmuje:
 - Sport.pl
 - Przegląd Sportowy
 - Meczyki.pl
+- SportoweFakty
+- Interia Sport
 - Eurosport Polska
 - BiałystokOnline
 
@@ -93,6 +99,7 @@ Funkcje modułu wiadomości:
 - Filtrowanie według kategorii
 - Filtrowanie według źródeł
 - Zrównoważony wybór najważniejszych historii
+- Priorytet polskich wydarzeń sportowych i wiadomości o Jagiellonii Białystok
 - Automatyczne odświeżanie kanałów RSS
 - Otwieranie źródeł w nowej karcie
 
@@ -175,13 +182,17 @@ Wyświetlane metale:
 
 Ceny są przeliczane na PLN według aktualnego kursu USD/PLN z NBP. Jedna uncja trojańska ma 31,1035 grama. W module pozostaje widoczny link do dokumentacji MetalCharts, zgodnie z wymaganiami bezpłatnego planu.
 
-## Ręcznie aktualizowane dane LOTTO i paliw
+## Integracje LOTTO i paliw
 
-Moduły LOTTO i paliw nie korzystają z zewnętrznego API. Dane są przechowywane w pliku:
+Wyniki LOTTO są pobierane z oficjalnego LOTTO OpenAPI, jeżeli skonfigurowano `LOTTO_API_KEY`. Klucz można uzyskać, kontaktując się z `openapi@totalizator.pl`. Bez klucza lub podczas niedostępności API aplikacja korzysta z danych zapasowych w pliku:
 
 data/manual-info.json
 
-Plik należy edytować ręcznie, zapisać, a następnie odświeżyć przeglądarkę.
+Średnie ceny paliw są pobierane z API BenzynaMAPA.pl bez klucza i buforowane przez serwer przez godzinę. Dane BenzynaMAPA są odświeżane trzy razy dziennie. Jeżeli API jest niedostępne, aplikacja pokazuje wartości zapasowe z `data/manual-info.json`.
+
+Moduł paliw wyświetla wymagane źródło: BenzynaMAPA.pl + OpenStreetMap oraz link do BenzynaMAPA.pl. API paliw jest bezpłatne do użytku niekomercyjnego; wykorzystanie komercyjne wymaga kontaktu z operatorem.
+
+Plik `data/manual-info.json` można edytować ręcznie, aby zmienić dane zapasowe.
 
 ### LOTTO
 
