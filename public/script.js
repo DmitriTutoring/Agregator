@@ -261,7 +261,8 @@ async function loadWeather() {
 }
 const savedWeatherLocation = localStorage.getItem('weather-location');
 weatherLocation.value = [...weatherLocation.options].some((option) => option.value === savedWeatherLocation) ? savedWeatherLocation : weatherLocation.options[0].value;
-weatherLocation.addEventListener('change', () => { weatherQuery = ''; weatherDisplayName = ''; localStorage.setItem('weather-location', weatherLocation.value); loadWeather(); });
+weatherDisplayName = weatherLocation.value;
+weatherLocation.addEventListener('change', () => { weatherQuery = ''; weatherDisplayName = weatherLocation.value; localStorage.setItem('weather-location', weatherLocation.value); loadWeather(); });
 weatherSearch.addEventListener('submit', async (event) => {
   event.preventDefault();
   const query = weatherSearchInput.value.trim();

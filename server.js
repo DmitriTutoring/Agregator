@@ -292,9 +292,84 @@ function sourceName(item, fallback) {
   return fallback;
 }
 
-async function fetchPageImage(url) {
+const googleNewsUrlCache = new Map();
+async function resolveGoogleNewsArticle(url) {
+  if (googleNewsUrlCache.has(url)) return googleNewsUrlCache.get(url);
+  try {
+    const headers = {
+      'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36',
+      accept: 'text/html,application/xhtml+xml'
+    };
+    let response = await fetch(url, { headers, redirect: 'follow', signal: AbortSignal.timeout(8000) });
+    if (!response.ok) return null;
+    let html = await response.text();
+    if (/consent\.google\.com/i.test(response.url)) {
+      const formMatch = html.match(/<form[^>]+action=["']([^"']*\/save[^"']*)["'][^>]*>([\s\S]*?)<\/form>/i);
+      if (!formMatch) return null;
+      const fields = {};
+      for (const input of formMatch[2].matchAll(/<input\b[^>]*>/gi)) {
+        const name = input[0].match(/\bname=["']([^"']+)["']/i)?.[1];
+        const value = input[0].match(/\bvalue=["']([^"']*)["']/i)?.[1] || '';
+        if (name) fields[name] = value;
+      }
+      response = await fetch(new URL(formMatch[1], response.url), {
+        method: 'POST',
+        headers: { ...headers, 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams(fields),
+        redirect: 'follow',
+        signal: AbortSignal.timeout(8000)
+      });
+      if (!response.ok) return null;
+      html = await response.text();
+    }
+
+    const signature = html.match(/data-n-a-sg=["']([^"']+)["']/i)?.[1];
+    const timestamp = Number(html.match(/data-n-a-ts=["'](\d+)["']/i)?.[1]);
+    const articleId = new URL(url).pathname.match(/\/(?:rss\/)?articles\/([^/]+)/i)?.[1];
+    if (!signature || !Number.isFinite(timestamp) || !articleId) return null;
+
+    const inner = JSON.stringify([
+      'garturlreq',
+      [['X', 'X', ['X', 'X'], null, null, 1, 1, 'PL:pl', null, 1, null, null, null, null, null, 0, 1], 'X', 'X', 1, [1, 1, 1], 1, 1, null, 0, 0, null, 0],
+      articleId,
+      timestamp,
+      signature
+    ]);
+    const rpcResponse = await fetch('https://news.google.com/_/DotsSplashUi/data/batchexecute', {
+      method: 'POST',
+      headers: {
+        ...headers,
+        'content-type': 'application/x-www-form-urlencoded;charset=UTF-8',
+        origin: 'https://news.google.com',
+        referer: 'https://news.google.com/',
+        'x-same-domain': '1'
+      },
+      body: new URLSearchParams({ 'f.req': JSON.stringify([[['Fbv4je', inner]]]) }),
+      signal: AbortSignal.timeout(8000)
+    });
+    if (!rpcResponse.ok) return null;
+    const responseText = await rpcResponse.text();
+    const jsonText = responseText.split(/\r?\n\r?\n/, 2)[1];
+    if (!jsonText) return null;
+    const frames = JSON.parse(jsonText);
+    const frame = frames.find((entry) => entry[0] === 'wrb.fr' && entry[1] === 'Fbv4je');
+    const publisherUrl = frame?.[2] ? JSON.parse(frame[2])?.[1] : null;
+    if (!publisherUrl || !/^https?:\/\//i.test(publisherUrl) || /news\.google\.com/i.test(new URL(publisherUrl).hostname)) return null;
+    if (googleNewsUrlCache.size > 200) googleNewsUrlCache.delete(googleNewsUrlCache.keys().next().value);
+    googleNewsUrlCache.set(url, publisherUrl);
+    return publisherUrl;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchPageImage(url, resolveGoogleNews = false) {
   if (!url) return null;
-  if (/^https?:\/\/news\.google\.com\//i.test(url)) return null;
+  if (/^https?:\/\/news\.google\.com\//i.test(url)) {
+    if (!resolveGoogleNews) return null;
+    url = await resolveGoogleNewsArticle(url);
+    if (!url) return null;
+  }
   try {
     let response = await fetch(url, {
       headers: {
@@ -486,7 +561,6 @@ function selectBalanced(items, limit, maxPerSource = 2) {
 
   return selected;
 }
-
 const STORY_STOP_WORDS = new Set(['the', 'and', 'dla', 'jest', 'czy', 'jak', 'co', 'na', 'w', 'z', 'do', 'po', 'o', 'i', 'a', 'się', 'nie', 'to', 'że', 'kto', 'ma', 'nowy', 'nowa', 'nowe']);
 
 function storyTokens(title = '') {
@@ -556,10 +630,32 @@ function topStories(items, limit = 5, category = 'all') {
   }).sort((a, b) => {
     const priorityDiff = category === 'sport'
       ? b.sportsPriority - a.sportsPriority
-      : Number(b.sportsPriority === 2) - Number(a.sportsPriority === 2);
+      : 0;
     return priorityDiff || (b.popularityScore - a.popularityScore);
   });
 
+  if (category === 'all') {
+    const selected = [];
+    const choose = (matches, compare = (a, b) => b.popularityScore - a.popularityScore) => {
+      const candidates = stories.filter((story) => !selected.includes(story) && matches(story)).sort(compare);
+      if (candidates.length) selected.push(candidates[0]);
+    };
+    const isSport = (story) => story.category === 'sport' || story.region === 'sport';
+    const isPoland = (story) => !isSport(story) && (story.category === 'polska' || story.region === 'polska');
+    const isWorld = (story) => !isSport(story) && (story.category === 'swiat' || story.region === 'swiat');
+    const otherTopics = new Set(['technologia', 'kultura', 'nauka', 'zdrowie']);
+
+    choose((story) => story.region === 'bialystok' || story.region === 'podlasie');
+    choose(isSport, (a, b) => b.sportsPriority - a.sportsPriority || b.popularityScore - a.popularityScore);
+    choose(isPoland);
+    choose(isWorld);
+    choose((story) => otherTopics.has(story.category) || otherTopics.has(story.region));
+
+    const remaining = stories.filter((story) => !selected.includes(story));
+    const extraCount = limit - selected.length;
+    const extras = extraCount > 0 ? selectBalanced(remaining, extraCount, 2) : [];
+    return [...selected, ...extras].slice(0, limit);
+  }
   return selectBalanced(stories, limit, 2);
 }
 
@@ -573,10 +669,16 @@ async function readFeed(feed) {
   const items = await Promise.all(data.items.map(async (item) => translateEnglishArticle(normalize(item, feed), feed)));
   const pageImageCandidates = items.filter((item) => !item.image && item.url).slice(0, 20);
 
-  await Promise.all(pageImageCandidates.map(async (item) => {
-    const pageImage = await fetchPageImage(item.url);
+  const fetchItemImage = async (item) => {
+    const pageImage = await fetchPageImage(item.url, item.sourceGroup === 'bialystok-online');
     if (pageImage) item.image = pageImage;
-  }));
+  };
+  const googleNewsCandidates = pageImageCandidates.filter((item) => item.sourceGroup === 'bialystok-online');
+  const otherCandidates = pageImageCandidates.filter((item) => item.sourceGroup !== 'bialystok-online');
+  await Promise.all(otherCandidates.map(fetchItemImage));
+  for (let index = 0; index < googleNewsCandidates.length; index += 3) {
+    await Promise.all(googleNewsCandidates.slice(index, index + 3).map(fetchItemImage));
+  }
 
   return items;
 }
@@ -632,12 +734,19 @@ app.get('/api/weather', async (req, res) => {
   if (!weatherApiKey) return res.status(503).json({ error: 'weather_key_missing', message: 'Dodaj klucz WeatherAPI do ustawień serwera.' });
 
   try {
-    const url = new URL('https://api.weatherapi.com/v1/forecast.json');
-    url.searchParams.set('key', weatherApiKey); url.searchParams.set('q', location === 'Białystok' ? 'Bialystok, Poland' : location);
-    url.searchParams.set('days', String(days)); url.searchParams.set('aqi', 'no');
-    url.searchParams.set('alerts', 'no'); url.searchParams.set('lang', 'pl');
-    const response = await fetch(url, { signal: AbortSignal.timeout(10000) });
-    const payload = await response.json();
+    const primaryQuery = location === 'Białystok' ? 'Bialystok, Poland' : location;
+    const queryVariants = [...new Set([primaryQuery, simplifyLocation(primaryQuery)])];
+    let response;
+    let payload;
+    for (const query of queryVariants) {
+      const url = new URL('https://api.weatherapi.com/v1/forecast.json');
+      url.searchParams.set('key', weatherApiKey); url.searchParams.set('q', query);
+      url.searchParams.set('days', String(days)); url.searchParams.set('aqi', 'no');
+      url.searchParams.set('alerts', 'no'); url.searchParams.set('lang', 'pl');
+      response = await fetch(url, { signal: AbortSignal.timeout(10000) });
+      payload = await response.json();
+      if (response.ok || payload.error?.code !== 1006) break;
+    }
     if (!response.ok) {
       const quotaExceeded = payload.error?.code === 2007;
       const invalidKey = payload.error?.code === 2006 || payload.error?.code === 2008;
