@@ -228,12 +228,20 @@ const FEEDS = [
     category: 'sport'
   },
   {
+    name: 'BIA24',
+    sourceGroup: 'bia24',
+    url: 'https://news.google.com/rss/search?q=site%3Abia24.pl%2Fkategorie%2Fwiadomosci&hl=pl&gl=PL&ceid=PL%3Apl',
+    weight: 4,
+    region: 'bialystok'
+  },
+  {
     name: 'BiałystokOnline',
     sourceGroup: 'bialystok-online',
     url: 'https://news.google.com/rss/search?q=site%3Abialystokonline.pl&hl=pl&gl=PL&ceid=PL%3Apl',
     weight: 3,
     region: 'bialystok'
-  },];
+  }
+];
 
 function decodeHtml(value = '') {
   return value
@@ -292,6 +300,102 @@ function sourceName(item, fallback) {
   return fallback;
 }
 
+function normalizedImageTitle(value = '') {
+  return decodeHtml(decodeHtml(value))
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+async function addBia24HomepageImages(items) {
+  try {
+    const storiesByTitle = new Map();
+    const headers = {
+      'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36',
+      accept: 'text/html,application/xhtml+xml'
+    };
+    for (const pageUrl of ['https://bia24.pl/kategorie/wiadomosci/', 'https://bia24.pl/']) {
+      const response = await fetch(pageUrl, { headers, signal: AbortSignal.timeout(10000) });
+      if (!response.ok) continue;
+      const html = await response.text();
+      const addStory = (title, source, href) => {
+        const key = normalizedImageTitle(title);
+        if (!key || !source || !href || storiesByTitle.has(key)) return;
+        storiesByTitle.set(key, {
+          image: new URL(source, response.url || pageUrl).href,
+          url: new URL(href, response.url || pageUrl).href
+        });
+      };
+
+      for (const match of html.matchAll(/<img\b[^>]*class=["'][^"']*article-list__image[^"']*["'][^>]*>/gi)) {
+        const tag = match[0];
+        const title = tag.match(/\balt=["']([^"']+)["']/i)?.[1];
+        const source = tag.match(/\b(?:src|data-src|data-lazy-src)=["']([^"']+)["']/i)?.[1];
+        const following = html.slice(match.index, match.index + 1800);
+        const href = following.match(/<a\b[^>]*\bhref=["']([^"']+)["'][^>]*\btitle=["']([^"']+)["']/i)?.[1]
+          || following.match(/<a\b[^>]*\bhref=["']([^"']+)["']/i)?.[1];
+        addStory(title, source, href);
+      }
+
+      const tiles = /<a\b[^>]*class=["'][^"']*news-tile[^"']*["'][^>]*>[\s\S]*?<\/a>/gi;
+      for (const match of html.matchAll(tiles)) {
+        const tile = match[0];
+        const titleHtml = tile.match(/<h2\b[^>]*>([\s\S]*?)<\/h2>/i)?.[1];
+        const source = tile.match(/<img\b[^>]*\bsrc=["']([^"']+)["'][^>]*>/i)?.[1];
+        const href = tile.match(/<a\b[^>]*\bhref=["']([^"']+)["']/i)?.[1];
+        if (titleHtml) addStory(decodeHtml(titleHtml), source, href);
+      }
+    }
+
+    for (const item of items) {
+      const story = storiesByTitle.get(normalizedImageTitle(item.title));
+      if (!story) continue;
+      if (!item.image) item.image = story.image;
+      item.url = story.url;
+      item.publisherUrl = story.url;
+    }
+  } catch {
+    return;
+  }
+}
+async function addBialystokOnlineHomepageImages(items) {
+  try {
+    const response = await fetch('https://www.bialystokonline.pl/', {
+      headers: {
+        'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36',
+        accept: 'text/html,application/xhtml+xml'
+      },
+      signal: AbortSignal.timeout(10000)
+    });
+    if (!response.ok) return new Set();
+    const html = await response.text();
+    const imagesByTitle = new Map();
+    const matchedTitles = new Set();
+
+    for (const match of html.matchAll(/<img\b[^>]*>/gi)) {
+      const tag = match[0];
+      const title = tag.match(/\balt=["']([^"']+)["']/i)?.[1];
+      const source = tag.match(/\b(?:src|data-src|data-lazy-src)=["']([^"']+)["']/i)?.[1];
+      if (!title || !source || !/\/gfx\/gfx_artykuly\//i.test(source) || /^(data:|blob:|javascript:)/i.test(source)) continue;
+      const key = normalizedImageTitle(title);
+      if (!key || imagesByTitle.has(key)) continue;
+      imagesByTitle.set(key, new URL(source, response.url || 'https://www.bialystokonline.pl/').href);
+    }
+
+    for (const item of items) {
+      const key = normalizedImageTitle(item.title);
+      const image = imagesByTitle.get(key);
+      if (!image) continue;
+      matchedTitles.add(key);
+      if (!item.image) item.image = image;
+    }
+    return matchedTitles;
+  } catch {
+    return new Set();
+  }
+}
 const googleNewsUrlCache = new Map();
 async function resolveGoogleNewsArticle(url) {
   if (googleNewsUrlCache.has(url)) return googleNewsUrlCache.get(url);
@@ -363,11 +467,14 @@ async function resolveGoogleNewsArticle(url) {
   }
 }
 
-async function fetchPageImage(url, resolveGoogleNews = false) {
+async function fetchPageImage(url, resolveGoogleNews = false, expectedTitle = '') {
   if (!url) return null;
   if (/^https?:\/\/news\.google\.com\//i.test(url)) {
     if (!resolveGoogleNews) return null;
     url = await resolveGoogleNewsArticle(url);
+    if (!url) return null;
+    const resolvedUrl = new URL(url);
+    if (resolveGoogleNews && resolvedUrl.hostname.endsWith('bialystokonline.pl') && !/,artykul,\d+/i.test(resolvedUrl.pathname)) return null;
     if (!url) return null;
   }
   try {
@@ -410,6 +517,18 @@ async function fetchPageImage(url, resolveGoogleNews = false) {
     }
 
     const metaTags = [...html.matchAll(/<meta\b[^>]*>/gi)].map((match) => match[0]);
+    if (resolveGoogleNews && expectedTitle) {
+      const pageTitle = metaTags
+        .map((tag) => {
+          const property = tag.match(/(?:property|name)=["']([^"']+)["']/i)?.[1]?.toLowerCase();
+          return property === 'og:title' ? tag.match(/content=["']([^"']+)["']/i)?.[1] : null;
+        })
+        .find(Boolean) || html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1];
+      const expected = normalizedImageTitle(expectedTitle);
+      if (!pageTitle || !normalizedImageTitle(pageTitle).includes(expected)) {
+        return null;
+      }
+    }
     const metaImage = metaTags
       .map((tag) => {
         const property = tag.match(/(?:property|name)=["']([^"']+)["']/i)?.[1]?.toLowerCase();
@@ -666,15 +785,21 @@ async function readFeed(feed) {
   let xml = new TextDecoder('utf-8').decode(bytes);
   if (xml.includes('�')) xml = new TextDecoder('windows-1250').decode(bytes);
   const data = await parser.parseString(xml);
-  const items = await Promise.all(data.items.map(async (item) => translateEnglishArticle(normalize(item, feed), feed)));
+  let items = await Promise.all(data.items.map(async (item) => translateEnglishArticle(normalize(item, feed), feed)));
+  if (feed.sourceGroup === 'bia24') await addBia24HomepageImages(items);
+  if (feed.sourceGroup === 'bialystok-online') {
+    const editorialTitles = await addBialystokOnlineHomepageImages(items);
+    items = items.filter((item) => editorialTitles.has(normalizedImageTitle(item.title)));
+  }
   const pageImageCandidates = items.filter((item) => !item.image && item.url).slice(0, 20);
 
   const fetchItemImage = async (item) => {
-    const pageImage = await fetchPageImage(item.url, item.sourceGroup === 'bialystok-online');
+    const resolveGoogleNews = ['bialystok-online', 'bia24'].includes(item.sourceGroup);
+    const pageImage = await fetchPageImage(item.url, resolveGoogleNews, item.title);
     if (pageImage) item.image = pageImage;
   };
-  const googleNewsCandidates = pageImageCandidates.filter((item) => item.sourceGroup === 'bialystok-online');
-  const otherCandidates = pageImageCandidates.filter((item) => item.sourceGroup !== 'bialystok-online');
+  const googleNewsCandidates = pageImageCandidates.filter((item) => ['bialystok-online', 'bia24'].includes(item.sourceGroup));
+  const otherCandidates = pageImageCandidates.filter((item) => !['bialystok-online', 'bia24'].includes(item.sourceGroup));
   await Promise.all(otherCandidates.map(fetchItemImage));
   for (let index = 0; index < googleNewsCandidates.length; index += 3) {
     await Promise.all(googleNewsCandidates.slice(index, index + 3).map(fetchItemImage));
